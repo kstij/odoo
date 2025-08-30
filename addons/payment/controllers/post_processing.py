@@ -48,7 +48,7 @@ class PaymentPostProcessing(http.Controller):
 
         # Post-process the transaction before redirecting the user to the landing route and its
         # document.
-        if not monitored_tx.is_post_processed:
+        if monitored_tx and not monitored_tx.is_post_processed:
             try:
                 monitored_tx._post_process()
             except (
@@ -63,6 +63,9 @@ class PaymentPostProcessing(http.Controller):
                     monitored_tx.id, e
                 )
                 raise
+
+        if not monitored_tx:
+            return {'error': 'Transaction not found or unauthorized.'}
 
         return {
             'provider_code': monitored_tx.provider_code,
@@ -85,6 +88,23 @@ class PaymentPostProcessing(http.Controller):
         :return: the user's last transaction
         :rtype: payment.transaction
         """
-        return request.env['payment.transaction'].sudo().browse(
-            request.session.get(self.MONITORED_TX_ID_KEY)
-        ).exists()
+        tx_id = request.session.get(self.MONITORED_TX_ID_KEY)
+        if not tx_id:
+            return None
+        # Only allow access to the transaction if the current user is the owner or related party
+        tx = request.env['payment.transaction'].browse(tx_id).exists()
+        if not tx:
+            return None
+        # Check if the current user is authorized to access this transaction
+        # For portal/public users, check if the transaction is linked to their partner
+        user = request.env.user
+        if user._is_public():
+            # For public users, check if the transaction is linked to the session partner
+            session_partner_id = request.session.get('partner_id')
+            if session_partner_id and tx.partner_id.id == session_partner_id:
+                return tx
+            return None
+        # For authenticated users, check if the transaction belongs to them
+        if tx.partner_id.id == user.partner_id.id:
+            return tx
+        return None
